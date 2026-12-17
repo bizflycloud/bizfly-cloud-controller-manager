@@ -49,14 +49,7 @@ func (z *zones) GetZone(ctx context.Context) (cloudprovider.Zone, error) {
 func (z *zones) GetZoneByProviderID(ctx context.Context, providerID string) (cloudprovider.Zone, error) {
 	id, err := serverIDFromProviderID(providerID)
 	if err != nil {
-		everywhere_node, err := z.gclient.KubernetesEngine.GetEverywhere(ctx, providerID)
-		if err != nil {
-			return cloudprovider.Zone{}, err
-		}
-		return cloudprovider.Zone{
-			FailureDomain: everywhere_node.Region,
-			Region:        everywhere_node.Region,
-		}, nil
+		return cloudprovider.Zone{}, err
 	}
 
 	s, err := z.gclient.CloudServer.Get(ctx, id)

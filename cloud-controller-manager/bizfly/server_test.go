@@ -15,7 +15,7 @@ import (
 	"github.com/bizflycloud/gobizfly"
 )
 
-func TestServerByID_NotFoundWhenEverywhereFails(t *testing.T) {
+func TestServerByID_NotFound(t *testing.T) {
 	mux := http.NewServeMux()
 	serverTest := httptest.NewServer(mux)
 	defer serverTest.Close()
@@ -59,10 +59,10 @@ func TestServerByID_NotFoundWhenEverywhereFails(t *testing.T) {
 		_, _ = w.Write([]byte(`{"message": "Server not found"}`))
 	})
 
-	// BKE Everywhere endpoint returns 400 Bad Request (Everywhere is no longer supported)
-	mux.HandleFunc("/api/kubernetes-engine/_/node_everywhere/deleted-node-123", func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusBadRequest)
-		_, _ = w.Write([]byte(`{"code": "EVERYWHERE_NOT_SUPPORTED", "message": "Everywhere is no longer supported"}`))
+	// The BKE node lookup is gone: a NotFound must not fall back to the Kubernetes Engine API
+	mux.HandleFunc("/api/kubernetes-engine/", func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("unexpected Kubernetes Engine API call: %s", r.URL.Path)
+		w.WriteHeader(http.StatusNotFound)
 	})
 
 	// Server list used to confirm a NotFound: deleted-node-123 is not in it
@@ -115,9 +115,9 @@ func TestServerByID_NotFoundWhenEverywhereFails(t *testing.T) {
 	s := &servers{gclient: client}
 
 	// Case 1: Deleted node -> serverByID returns ErrNotFound
-	server, node, err := serverByID(ctx, client, "deleted-node-123")
-	if server != nil || node != nil {
-		t.Fatalf("Expected nil server and node, got server=%v, node=%v", server, node)
+	server, err := serverByID(ctx, client, "deleted-node-123")
+	if server != nil {
+		t.Fatalf("Expected nil server, got %v", server)
 	}
 	if !errors.Is(err, gobizfly.ErrNotFound) {
 		t.Fatalf("Expected gobizfly.ErrNotFound, got: %v", err)
@@ -187,7 +187,7 @@ func TestNodeAddresses_FloatingAndFixedIPs(t *testing.T) {
 		},
 	}
 
-	addrs, err := nodeAdddresses(server, nil)
+	addrs, err := nodeAdddresses(server)
 	if err != nil {
 		t.Fatalf("nodeAdddresses returned error: %v", err)
 	}
@@ -227,7 +227,7 @@ func TestNodeAddresses_WanV4AndWanV6(t *testing.T) {
 		},
 	}
 
-	addrs, err := nodeAdddresses(server, nil)
+	addrs, err := nodeAdddresses(server)
 	if err != nil {
 		t.Fatalf("nodeAdddresses returned error: %v", err)
 	}
@@ -384,7 +384,7 @@ func TestServerByName_FetchesFullDetails(t *testing.T) {
 		t.Fatalf("Expected full server details with Addresses populated, got nil")
 	}
 
-	addrs, err := nodeAdddresses(server, nil)
+	addrs, err := nodeAdddresses(server)
 	if err != nil {
 		t.Fatalf("nodeAdddresses failed: %v", err)
 	}
@@ -458,10 +458,6 @@ func TestInstanceExistsByProviderID_ConfirmsNotFound(t *testing.T) {
 				w.WriteHeader(http.StatusNotFound)
 				_, _ = w.Write([]byte(`{"message": "Server not found"}`))
 			})
-			mux.HandleFunc("/api/kubernetes-engine/_/node_everywhere/flaky-node", func(w http.ResponseWriter, r *http.Request) {
-				w.WriteHeader(http.StatusBadRequest)
-				_, _ = w.Write([]byte(`{"code": "EVERYWHERE_NOT_SUPPORTED"}`))
-			})
 			mux.HandleFunc("/iaas-cloud/api/servers", func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(tc.listStatus)
@@ -498,7 +494,7 @@ func TestNodeAddresses_StableOrderLanFirst(t *testing.T) {
 		},
 	}
 
-	first, err := nodeAdddresses(server, nil)
+	first, err := nodeAdddresses(server)
 	if err != nil {
 		t.Fatalf("nodeAdddresses returned error: %v", err)
 	}
@@ -506,7 +502,7 @@ func TestNodeAddresses_StableOrderLanFirst(t *testing.T) {
 		t.Fatalf("expected LAN 10.20.1.35 as first address, got %v", first)
 	}
 	for i := 0; i < 50; i++ {
-		addrs, _ := nodeAdddresses(server, nil)
+		addrs, _ := nodeAdddresses(server)
 		if len(addrs) != len(first) {
 			t.Fatalf("run %d: got %v, want %v", i, addrs, first)
 		}
