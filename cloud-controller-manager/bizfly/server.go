@@ -67,7 +67,7 @@ func (s *servers) NodeAddresses(ctx context.Context, nodeName types.NodeName) ([
 	}
 
 	klog.V(4).Infof("Server %v", server.Name)
-	addrs, err := nodeAdddresses(server, nil)
+	addrs, err := nodeAdddresses(server)
 	if err != nil {
 		return nil, err
 	}
@@ -85,21 +85,13 @@ func (s *servers) NodeAddressesByProviderID(ctx context.Context, providerID stri
 	if err != nil {
 		return []v1.NodeAddress{}, err
 	}
-	server, node, err := serverByID(ctx, s.gclient, serverID)
+	server, err := serverByID(ctx, s.gclient, serverID)
 	if err != nil {
 		return []v1.NodeAddress{}, err
 	}
-	var addrs []v1.NodeAddress
-	if server != nil {
-		addrs, err = nodeAdddresses(server, nil)
-		if err != nil {
-			return nil, err
-		}
-	} else if node != nil {
-		addrs, err = nodeAdddresses(nil, node)
-		if err != nil {
-			return nil, err
-		}
+	addrs, err := nodeAdddresses(server)
+	if err != nil {
+		return nil, err
 	}
 	klog.V(4).Infof("NodeAddressesByProviderID(%v) => %v", providerID, addrs)
 	return addrs, nil
@@ -142,22 +134,16 @@ func (s *servers) InstanceTypeByProviderID(ctx context.Context, providerID strin
 	if err != nil {
 		return "", err
 	}
-	server, node, err := serverByID(ctx, s.gclient, serverID)
+	server, err := serverByID(ctx, s.gclient, serverID)
 	if err != nil {
 		return "", err
 	}
-	if server != nil {
-		var f *flavor
-		err = mapstructure.Decode(server.Flavor, &f)
-		if err != nil {
-			return "", err
-		}
-		return f.Name, nil
+	var f *flavor
+	err = mapstructure.Decode(server.Flavor, &f)
+	if err != nil {
+		return "", err
 	}
-	if node != nil {
-		return node.UUID, nil
-	}
-	return "", fmt.Errorf("server %s not found", serverID)
+	return f.Name, nil
 }
 
 // AddSSHKeyToAllInstances is not implemented; it always returns an error.
@@ -184,7 +170,7 @@ func (s *servers) InstanceExistsByProviderID(ctx context.Context, providerID str
 	if err != nil {
 		return false, err
 	}
-	server, node, err := serverByID(ctx, s.gclient, serverID)
+	_, err = serverByID(ctx, s.gclient, serverID)
 	if errors.Is(err, gobizfly.ErrNotFound) {
 		// false makes the cloud node lifecycle controller delete the Node object right away,
 		// and the node loses every label set after it registered. Confirm before saying so.
@@ -198,11 +184,7 @@ func (s *servers) InstanceExistsByProviderID(ctx context.Context, providerID str
 	if err != nil {
 		return false, err
 	}
-	if server != nil || node != nil {
-		return true, nil
-	} else {
-		return false, nil
-	}
+	return true, nil
 }
 
 // confirmServerGone double-checks a NotFound from CloudServer.Get against the project server list,
@@ -232,23 +214,14 @@ func (s *servers) InstanceShutdownByProviderID(ctx context.Context, providerID s
 	if err != nil {
 		return false, err
 	}
-	server, node, err := serverByID(ctx, s.gclient, serverID)
+	server, err := serverByID(ctx, s.gclient, serverID)
 	if errors.Is(err, gobizfly.ErrNotFound) {
 		return false, nil
 	}
 	if err != nil {
 		return false, err
 	}
-	if server != nil {
-		if server.Status == instanceShutoff {
-			return true, nil
-		}
-	} else if node != nil {
-		if node.Deleted {
-			return true, nil
-		}
-	}
-	return false, nil
+	return server.Status == instanceShutoff, nil
 }
 
 type openstackAddress struct {
@@ -265,7 +238,7 @@ func isPublicIP(ipStr string) bool {
 }
 
 // nodeAddresses returns addresses of server
-func nodeAdddresses(server *gobizfly.Server, node *gobizfly.EverywhereNode) ([]v1.NodeAddress, error) {
+func nodeAdddresses(server *gobizfly.Server) ([]v1.NodeAddress, error) {
 	var addresses []v1.NodeAddress
 	added := make(map[string]bool)
 
@@ -317,16 +290,6 @@ func nodeAdddresses(server *gobizfly.Server, node *gobizfly.EverywhereNode) ([]v
 			}
 		}
 
-		return addresses, nil
-	}
-	if node != nil {
-		if node.PrivateIP != "" {
-			addAddr(v1.NodeInternalIP, node.PrivateIP)
-		}
-		if node.PublicIP != "" {
-			addAddr(v1.NodeExternalIP, node.PublicIP)
-		}
-		return addresses, nil
 	}
 	return addresses, nil
 }
@@ -335,22 +298,16 @@ func serverByID(
 	ctx context.Context,
 	client *gobizfly.Client,
 	id string,
-) (*gobizfly.Server, *gobizfly.EverywhereNode, error) {
+) (*gobizfly.Server, error) {
 	server, err := client.CloudServer.Get(ctx, id)
 	if err != nil {
 		if errors.Is(err, gobizfly.ErrNotFound) {
-			node, everywhereErr := client.KubernetesEngine.GetEverywhere(ctx, id)
-			if everywhereErr == nil && node != nil {
-				return nil, node, nil
-			}
-			klog.V(5).Infof("serverByID - Server %s not found in CloudServer (%v) and Everywhere (%v)", id, err, everywhereErr)
-			return nil, nil, gobizfly.ErrNotFound
+			klog.V(5).Infof("serverByID - Server %s not found in CloudServer (%v)", id, err)
+			return nil, gobizfly.ErrNotFound
 		}
-
-		return nil, nil, err
+		return nil, err
 	}
-
-	return server, nil, nil
+	return server, nil
 }
 
 func serverByName(ctx context.Context, client *gobizfly.Client, name types.NodeName) (*gobizfly.Server, error) {
