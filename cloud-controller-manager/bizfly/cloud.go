@@ -24,6 +24,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/bizflycloud/gobizfly"
@@ -49,6 +50,10 @@ const (
 	bizflyCloudAppCredSecret   string = "BIZFLYCLOUD_APP_CREDENTIAL_SECRET"
 	bizflyCloudApiUrl          string = "BIZFLYCLOUD_API_URL"
 	bizflyCloudTenantID        string = "BIZFLYCLOUD_TENANT_ID"
+	bkeServiceKeyEnvName       string = "BKE_SERVICE_KEY"
+
+	bkeServiceKeyHeader     string = "X-BKE-Service-Key"
+	loadBalancerServiceName string = "load_balancer"
 )
 
 var ctx = context.TODO()
@@ -58,6 +63,35 @@ type cloud struct {
 	instances     cloudprovider.Instances
 	zones         cloudprovider.Zones
 	loadbalancers cloudprovider.LoadBalancer
+}
+
+// serviceKeyTransport adds the BKE service key to requests under urlPrefix only,
+// so the key never reaches another service or a redirect target.
+type serviceKeyTransport struct {
+	urlPrefix string
+	key       string
+}
+
+func (t *serviceKeyTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if strings.HasPrefix(req.URL.String(), t.urlPrefix) {
+		req = req.Clone(req.Context())
+		req.Header.Set(bkeServiceKeyHeader, t.key)
+	}
+	return http.DefaultTransport.RoundTrip(req)
+}
+
+// setServiceKey must run after Token.Init, which loads the service catalog.
+func setServiceKey(httpClient *http.Client, client *gobizfly.Client, key string) error {
+	if key == "" {
+		return nil
+	}
+	lbURL := client.GetServiceURL(loadBalancerServiceName)
+	// gobizfly falls back to the API root shared by every service when the catalog has no entry
+	if lbURL == client.GetServiceURL("") {
+		return errors.New("Load balancer service not found in the service catalog, cannot scope " + bkeServiceKeyEnvName)
+	}
+	httpClient.Transport = &serviceKeyTransport{urlPrefix: strings.TrimSuffix(lbURL, "/") + "/", key: key}
+	return nil
 }
 
 func newCloud() (cloudprovider.Interface, error) {
@@ -99,12 +133,13 @@ func newCloud() (cloudprovider.Interface, error) {
 		apiUrl = defaultApiUrl
 	}
 
+	// The default http.Client has no timeout: one hung connection would block a controller worker forever
+	httpClient := &http.Client{Timeout: apiTimeout}
 	bizflyClient, err := gobizfly.NewClient(
 		gobizfly.WithAPIURL(apiUrl),
 		gobizfly.WithProjectID(tenantId),
 		gobizfly.WithRegionName(region),
-		// The default http.Client has no timeout: one hung connection would block a controller worker forever
-		gobizfly.WithHTTPClient(&http.Client{Timeout: apiTimeout}),
+		gobizfly.WithHTTPClient(httpClient),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("Cannot create BizFly Cloud Client: %w", err)
@@ -124,6 +159,11 @@ func newCloud() (cloudprovider.Interface, error) {
 	}
 
 	bizflyClient.SetKeystoneToken(token)
+
+	if err := setServiceKey(httpClient, bizflyClient, os.Getenv(bkeServiceKeyEnvName)); err != nil {
+		// Not fatal: node management must keep working
+		klog.Errorf("Load balancer requests are sent without %s: %v", bkeServiceKeyHeader, err)
+	}
 
 	return &cloud{
 		client:        bizflyClient,
